@@ -285,6 +285,8 @@
         .rs-t td.r { white-space: nowrap; font-variant-numeric: tabular-nums; }
         .rs-t td.nw { white-space: nowrap; }
         .rs-t tfoot td { font-weight: 700; border-top: 1.5px solid #111827; border-bottom: 0; background: #f9fafb; }
+        .rs-t tr.lg-head td { font-weight: 700; font-size: 13px; padding-top: 14px; border-bottom: 1.5px solid #111827; }
+        .rs-t tr.lg-sub td { font-weight: 700; background: #f3f4f6; border-top: 1px solid #111827; border-bottom: 3px double #111827; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         .rs-t tr.rs-click { cursor: pointer; }
         .rs-t tr.rs-click:hover td { background: #eaf3ff; }
         .rs-empty { text-align: center; color: #6b7280 !important; padding: 22px 9px !important; }
@@ -317,6 +319,9 @@
             body.rpt-printing .rs-t th { border-bottom: 1.5px solid #000 !important; padding: 4px 6px !important; }
             body.rpt-printing .rs-t td { border-bottom: .5px solid #999 !important; padding: 3px 6px !important; }
             body.rpt-printing .rs-t tfoot td { border-top: 1.5px solid #000 !important; font-weight: 700 !important; }
+            body.rpt-printing .rs-t tr.lg-head { break-after: avoid; page-break-after: avoid; }
+            body.rpt-printing .rs-t tr.lg-head td { border-bottom: 1.5px solid #000 !important; padding-top: 9px !important; }
+            body.rpt-printing .rs-t tr.lg-sub td { border-bottom: 3px double #000 !important; }
             body.rpt-printing .rs-meta { border-bottom: 1.5px solid #000 !important; }
             body.rpt-printing .rs-sum, body.rpt-printing .rs-sum > div { border-color: #000 !important; }
             body.rpt-printing .rs-cap { break-after: avoid; page-break-after: avoid; }
@@ -1376,6 +1381,7 @@
                                         <option value="group">By fleet group</option>
                                         <option value="vehicle">By vehicle / asset</option>
                                         <option value="statement">Single vehicle statement</option>
+                                        <option value="ledger">Vehicle spend ledger (grouped)</option>
                                         <option value="driver">By driver / operator</option>
                                         <option value="route">By route vs allowance</option>
                                         <option value="daily">By date (daily totals)</option>
@@ -1452,6 +1458,7 @@
                                         <option value="portrait">A4 portrait</option>
                                         <option value="landscape">A4 landscape</option>
                                     </select></label>
+                                <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptLedgerOn" checked onchange="renderReports()" class="accent-sky-500"> Add vehicle ledger under fuel issued reports</label>
                                 <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptChartOn" onchange="renderReports()" class="accent-sky-500"> Show a chart on screen (never printed)</label>
                             </div>
                         </div>
@@ -5568,6 +5575,7 @@
             group:        { kind: 'issue', label: 'Fuel issued by fleet group', f: ['period', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel issued, cost and efficiency for each fleet group. Click a row to see that group vehicle by vehicle.' },
             vehicle:      { kind: 'issue', label: 'Fuel issued by vehicle / asset', f: ['period', 'group', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel issued, cost and efficiency for every vehicle and gen set. Click a row for that asset\'s statement.' },
             statement:    { kind: 'issue', label: 'Vehicle statement', f: ['period', 'asset', 'purpose', 'fuel', 'source'], help: 'Every fuel issue for one vehicle or gen set in date order, with totals. Choose the asset below.' },
+            ledger:       { kind: 'issue', label: 'Vehicle spend ledger', f: ['period', 'group', 'asset', 'category', 'purpose', 'fuel', 'source'], help: 'Each vehicle\'s fills on different dates grouped together, with a running total and subtotal of what was spent in the period.' },
             driver:       { kind: 'issue', label: 'Fuel issued by driver / operator', f: ['period', 'group', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel taken by each driver or operator, with the assets they fuelled.' },
             route:        { kind: 'issue', label: 'Fuel issued by route vs allowance', f: RPT_ISSUE_F, help: 'Average fuel per trip on each route compared with the approved allowance.' },
             daily:        { kind: 'issue', label: 'Fuel issued by date (daily totals)', f: RPT_ISSUE_F, help: 'Fuel dispensed on each day of the period.' },
@@ -5627,6 +5635,37 @@
             return { totalL, totalKm, effFuel, totAmt, pricedL,
                 eff: effFuel ? fmt(totalKm / effFuel, 2) : '—', l100: (effFuel && totalKm) ? fmt(100 * effFuel / totalKm, 1) : '—',
                 km: totalKm ? fmt(totalKm, 0) + ' km' : '—' };
+        }
+
+        // Finance-style ledger: one block per vehicle / gen set, its fills in date order, then its subtotal
+        function rptLedgerSection(R) {
+            const L = h => ({ h, a: 'l' }), N = h => ({ h, a: 'r' });
+            const by = {};
+            R.rows.slice().reverse().forEach(r => (by[r.truckId] = by[r.truckId] || []).push(r));
+            const rows = [];
+            let liters = 0, amount = 0, unpriced = 0;
+            Object.keys(by).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).forEach(id => {
+                const list = by[id];
+                let l = 0, amt = 0;
+                rows.push({ cls: 'lg-head', span: true, c: [id + (list[0].category === 'Gen Set' ? ' (Gen set)' : ''), '', '', '', '', '', ''] });
+                list.forEach(r => {
+                    const priced = r.rate !== null;
+                    l += r.quantity;
+                    if (priced) amt += r.amount; else unpriced++;
+                    rows.push({ c: [rsDay(r.date), (r.destination || '—') + (r.purpose === 'Servicing' ? ' (Servicing)' : ''), r.driver || '—', fmt(r.quantity),
+                        priced ? fmt(r.rate, 2) : '—', priced ? fmt(r.amount, 2) : '—', fmt(amt, 2)] });
+                });
+                rows.push({ cls: 'lg-sub', c: ['Subtotal', `${id}: ${list.length} fill${list.length === 1 ? '' : 's'}`, '', fmt(l), '', fmt(amt, 2), ''] });
+                liters += l; amount += amt;
+            });
+            const n = Object.keys(by).length;
+            return {
+                caption: 'Vehicle ledger',
+                cols: [L('Date'), L('Route / purpose'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Running total (GH₵)')],
+                rows,
+                foot: ['GRAND TOTAL', `${n} asset${n === 1 ? '' : 's'}, ${R.rows.length} fill${R.rows.length === 1 ? '' : 's'}`, '', fmt(liters), '', fmt(amount, 2), ''],
+                note: unpriced ? `${unpriced} fill(s) have no price recorded: their liters are counted but not their cost.` : ''
+            };
         }
 
         function rptBuildModel(type, T, R, Rr, filt) {
@@ -5736,6 +5775,7 @@
                     M.sections.push({ caption: 'Deliveries to review', cols: [L('Exception')], rows: dflags.map(f => ({ c: [f] })), empty: 'No delivery exceptions for the selected period.' });
                     M.noneIfAllEmpty = true;
                 }
+                if (type === 'ledger' || (T.kind === 'issue' && type !== 'statement' && rcEl('rptLedgerOn').checked)) M.sections.push(rptLedgerSection(R));
             } else if (T.kind === 'stock') {
                 const sumRcv = R.stock.reduce((a, s) => a + s.rcv, 0), sumIss = R.stock.reduce((a, s) => a + s.iss, 0);
                 M.summary = [['Received', fmt(sumRcv) + ' L'], ['Issued from main tanks', fmt(sumIss) + ' L']];
@@ -5780,7 +5820,7 @@
                     M.wide = true;
                 }
             }
-            M.rowCount = M.sections.reduce((a, s) => a + s.rows.length, 0);
+            M.rowCount = M.sections.reduce((a, s) => a + s.rows.filter(r => !r.cls).length, 0);
             return M;
         }
 
@@ -5795,6 +5835,8 @@
                 if (!s.rows.length) body = `<tbody><tr><td class="rs-empty" colspan="${s.cols.length}">${esc(s.empty || 'No records for the selected filters.')}</td></tr></tbody>`;
                 else body = '<tbody>' + s.rows.map(r => {
                     let a = ''; if (r.drill) { drills.push(r.drill); a = ` class="rs-click" data-di="${drills.length - 1}"`; }
+                    if (r.span) return `<tr class="${r.cls}"><td colspan="${s.cols.length}">${rsCell(r.c[0])}</td></tr>`;
+                    if (r.cls) a += ` class="${r.cls}"`;
                     return `<tr${a}>${cellHtml(s.cols, r.c)}</tr>`;
                 }).join('') + '</tbody>';
                 const foot = (s.rows.length && s.foot) ? `<tfoot><tr>${cellHtml(s.cols, s.foot)}</tr></tfoot>` : '';
