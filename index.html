@@ -287,6 +287,7 @@
         .rs-t tfoot td { font-weight: 700; border-top: 1.5px solid #111827; border-bottom: 0; background: #f9fafb; }
         .rs-t tr.lg-head td { font-weight: 700; font-size: 13px; padding-top: 14px; border-bottom: 1.5px solid #111827; }
         .rs-t tr.lg-sub td { font-weight: 700; background: #f3f4f6; border-top: 1px solid #111827; border-bottom: 3px double #111827; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .rs-t tr.lg-dest td { font-style: italic; border-bottom: 1px dotted #9ca3af; }
         .rs-t tr.rs-click { cursor: pointer; }
         .rs-t tr.rs-click:hover td { background: #eaf3ff; }
         .rs-empty { text-align: center; color: #6b7280 !important; padding: 22px 9px !important; }
@@ -5653,12 +5654,17 @@
 
         const EFF_NOTE = 'How km / L is worked out: the distance after a fill (next odometer reading minus this one) divided by the liters issued for it. The destination on the same line is the trip that fuel was for. "Pending" means the next reading has not been entered yet. Servicing and gen set fills are left out.';
         const kmTxt = r => r.km ? fmt(r.km, 0) : (r.pending ? 'Pending' : '—');
-        function destList(rows) {
+        // Liters, fills and cost for each destination, largest first
+        function destTotals(rows) {
             const n = {};
-            rows.forEach(r => { if (r.destination) n[r.destination] = (n[r.destination] || 0) + 1; });
-            const all = Object.entries(n).sort((a, b) => b[1] - a[1]);
-            return all.slice(0, 6).map(([d, c]) => d + (c > 1 ? ` (x${c})` : '')).join('\n') + (all.length > 6 ? `\n+${all.length - 6} more` : '') || '—';
+            rows.forEach(r => {
+                const d = n[r.destination || '—'] = n[r.destination || '—'] || { name: r.destination || '—', fills: 0, liters: 0, amount: 0 };
+                d.fills++; d.liters += r.quantity; d.amount += (r.rate !== null ? r.amount : 0);
+            });
+            return Object.values(n).sort((a, b) => b.liters - a.liters);
         }
+        const fillsTxt = n => `${n} fill${n === 1 ? '' : 's'}`;
+        const destList = rows => destTotals(rows).map(d => `${d.name}: ${fmt(d.liters)} L (${fillsTxt(d.fills)})`).join('\n') || '—';
 
         // Finance-style ledger: one block per vehicle / gen set, its fills in date order, then its subtotal
         function rptLedgerSection(R) {
@@ -5679,6 +5685,7 @@
                     rows.push({ c: [rsDay(r.date), (r.destination || '—') + (r.purpose === 'Servicing' ? ' (Servicing)' : ''), r.driver || '—', fmt(r.quantity),
                         priced ? fmt(r.rate, 2) : '—', priced ? fmt(r.amount, 2) : '—', fmt(amt, 2), kmTxt(r), r.km ? fmt(r.km / r.usedL, 2) : '—'] });
                 });
+                destTotals(list).forEach((d, i) => rows.push({ cls: 'lg-dest', c: [i ? '' : 'By destination', d.name, fillsTxt(d.fills), fmt(d.liters), '', rsAmt(d.amount), '', '', ''] }));
                 rows.push({ cls: 'lg-sub', c: ['Subtotal', `${id}: ${list.length} fill${list.length === 1 ? '' : 's'}`, '', fmt(l), '', fmt(amt, 2), '', km ? fmt(km, 0) : '—', used ? fmt(km / used, 2) : '—'] });
                 liters += l; amount += amt;
             });
@@ -5686,7 +5693,7 @@
             const totKm = R.rows.reduce((a, r) => a + (r.km || 0), 0), totUsed = R.rows.reduce((a, r) => a + (r.km ? r.usedL : 0), 0);
             return {
                 caption: 'Vehicle ledger',
-                cols: [L('Date'), L('Destination'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Running total (GH₵)'), N('km after fill'), N('km / L')],
+                cols: [L('Date'), L('Destination'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Running total (GH₵)'), N('Distance driven (km)'), N('km / L')],
                 rows,
                 foot: ['GRAND TOTAL', `${n} asset${n === 1 ? '' : 's'}, ${R.rows.length} fill${R.rows.length === 1 ? '' : 's'}`, '', fmt(liters), '', fmt(amount, 2), '', totKm ? fmt(totKm, 0) : '—', totUsed ? fmt(totKm / totUsed, 2) : '—'],
                 note: EFF_NOTE + (unpriced ? ` ${unpriced} fill(s) have no price recorded: their liters are counted but not their cost.` : '')
@@ -5739,7 +5746,7 @@
                     M.summary = [['Fills', fmt(rows.length, 0)], ['Fuel issued', fmt(X.totalL) + ' L'], ['Amount', X.totAmt > 0 ? money(X.totAmt) : '—'], ['Avg per fill', rows.length ? fmt(X.totalL / rows.length) + ' L' : '—']];
                     if (X.effFuel) M.summary.push(['Distance', X.km], ['Efficiency', X.eff + ' km/L']);
                     M.sections.push({
-                        cols: [L('Date'), L('Route / purpose'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Odometer'), N('km after this fill'), N('km / L')],
+                        cols: [L('Date'), L('Route / purpose'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Odometer'), N('Distance driven (km)'), N('km / L')],
                         rows: rows.map(r => ({ c: [rsDT(r.date), route(r), r.driver || '—', fmt(r.quantity), r.rate !== null ? fmt(r.rate, 2) : '—', r.rate !== null ? fmt(r.amount, 2) : '—',
                             r.meter !== null ? fmt(r.meter, 0) + unit(r) : '—', kmTxt(r), r.km ? fmt(r.km / r.usedL, 2) : '—'] })),
                         foot: ['TOTAL (' + fmt(rows.length, 0) + ' fills)', '', '', fmt(X.totalL), X.pricedL ? fmt(X.totAmt / X.pricedL, 2) : '—', rsAmt(X.totAmt), '', X.totalKm ? fmt(X.totalKm, 0) : '—', X.eff]
@@ -5785,7 +5792,7 @@
                 } else if (type === 'log') {
                     const rows = R.rows.slice().reverse();
                     M.sections.push({
-                        cols: [L('Date'), L('Asset'), L('Route / purpose'), L('Driver / operator'), L('Issued from'), L('Fuel'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Odometer'), N('km after this fill'), N('km / L')],
+                        cols: [L('Date'), L('Asset'), L('Route / purpose'), L('Driver / operator'), L('Issued from'), L('Fuel'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Odometer'), N('Distance driven (km)'), N('km / L')],
                         rows: rows.map(r => ({ c: [rsDT(r.date), who(r), (r.destination || '—') + (r.purpose === 'Servicing' ? ' (Servicing)' : '') + (r.remarks ? '\n' + r.remarks : ''), r.driver || '—', r.source || MAIN_BASE, r.fuelType,
                             fmt(r.quantity), r.rate !== null ? fmt(r.rate, 2) : '—', r.rate !== null ? fmt(r.amount, 2) : '—', r.meter !== null ? fmt(r.meter, 0) + unit(r) : '—', kmTxt(r), r.km ? fmt(r.km / r.usedL, 2) : '—'] })),
                         foot: ['TOTAL (' + fmt(rows.length, 0) + ' transactions)', '', '', '', '', '', fmt(X.totalL), X.pricedL ? fmt(X.totAmt / X.pricedL, 2) : '—', rsAmt(X.totAmt), '', X.totalKm ? fmt(X.totalKm, 0) : '—', X.eff],
@@ -5813,6 +5820,11 @@
                     M.summary.push(['Liters used for km / L', fmt(X.effFuel) + ' L']);
                     if (['group', 'vehicle', 'driver', 'statement'].includes(type) && !M.sections[0].note) M.sections[0].note = EFF_NOTE;
                 }
+                if (type === 'statement') M.sections.push({
+                    caption: 'Liters by destination', cols: [L('Destination'), N('Fills'), N('Liters'), N('Amount (GH₵)')],
+                    rows: destTotals(R.rows).map(d => ({ c: [d.name, d.fills, fmt(d.liters), rsAmt(d.amount)] })),
+                    foot: ['TOTAL', R.rows.length, fmt(X.totalL), rsAmt(X.totAmt)]
+                });
                 if (type === 'ledger') M.wide = true;
                 if (type === 'ledger' || (T.kind === 'issue' && type !== 'statement' && rcEl('rptLedgerOn').checked)) M.sections.push(rptLedgerSection(R));
             } else if (T.kind === 'stock') {
