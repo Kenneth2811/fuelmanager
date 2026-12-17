@@ -287,7 +287,6 @@
         .rs-t tfoot td { font-weight: 700; border-top: 1.5px solid #111827; border-bottom: 0; background: #f9fafb; }
         .rs-t tr.lg-head td { font-weight: 700; font-size: 13px; padding-top: 14px; border-bottom: 1.5px solid #111827; }
         .rs-t tr.lg-sub td { font-weight: 700; background: #f3f4f6; border-top: 1px solid #111827; border-bottom: 3px double #111827; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-        .rs-t tr.lg-dest td { font-style: italic; border-bottom: 1px dotted #9ca3af; }
         .rs-t tr.rs-click { cursor: pointer; }
         .rs-t tr.rs-click:hover td { background: #eaf3ff; }
         .rs-empty { text-align: center; color: #6b7280 !important; padding: 22px 9px !important; }
@@ -1382,7 +1381,7 @@
                                         <option value="group">By fleet group</option>
                                         <option value="vehicle">By vehicle / asset</option>
                                         <option value="statement">Single vehicle statement</option>
-                                        <option value="ledger">Vehicle spend ledger (grouped)</option>
+                                        <option value="ledger">Vehicle spend report (by destination)</option>
                                         <option value="driver">By driver / operator</option>
                                         <option value="route">By route vs allowance</option>
                                         <option value="daily">By date (daily totals)</option>
@@ -1460,7 +1459,7 @@
                                         <option value="landscape">A4 landscape</option>
                                     </select></label>
                                 <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptDestOn" checked onchange="renderReports()" class="accent-sky-500"> Show destinations</label>
-                                <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptLedgerOn" checked onchange="renderReports()" class="accent-sky-500"> Add vehicle ledger under fuel issued reports</label>
+                                <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptLedgerOn" checked onchange="renderReports()" class="accent-sky-500"> Add vehicle report under fuel issued reports</label>
                                 <label class="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" id="rptChartOn" onchange="renderReports()" class="accent-sky-500"> Show a chart on screen (never printed)</label>
                             </div>
                         </div>
@@ -5590,7 +5589,7 @@
             group:        { kind: 'issue', label: 'Fuel issued by fleet group', f: ['period', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel issued, cost and efficiency for each fleet group. Click a row to see that group vehicle by vehicle.' },
             vehicle:      { kind: 'issue', label: 'Fuel issued by vehicle / asset', f: ['period', 'group', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel issued, cost and efficiency for every vehicle and gen set. Click a row for that asset\'s statement.' },
             statement:    { kind: 'issue', label: 'Vehicle statement', f: ['period', 'asset', 'purpose', 'fuel', 'source'], help: 'Every fuel issue for one vehicle or gen set in date order, with totals. Choose the asset below.' },
-            ledger:       { kind: 'issue', label: 'Vehicle spend ledger', f: ['period', 'group', 'asset', 'category', 'purpose', 'fuel', 'source'], help: 'Each vehicle\'s fills on different dates grouped together, with a running total and subtotal of what was spent in the period.' },
+            ledger:       { kind: 'issue', label: 'Vehicle spend report', f: ['period', 'group', 'asset', 'category', 'purpose', 'fuel', 'source'], help: 'All entries for the period, then each vehicle with every destination listed once: fills, liters, money and distance.' },
             driver:       { kind: 'issue', label: 'Fuel issued by driver / operator', f: ['period', 'group', 'category', 'purpose', 'fuel', 'source'], help: 'Fuel taken by each driver or operator, with the assets they fuelled.' },
             route:        { kind: 'issue', label: 'Fuel issued by route vs allowance', f: RPT_ISSUE_F, help: 'Average fuel per trip on each route compared with the approved allowance.' },
             daily:        { kind: 'issue', label: 'Fuel issued by date (daily totals)', f: RPT_ISSUE_F, help: 'Fuel dispensed on each day of the period.' },
@@ -5666,37 +5665,47 @@
         const fillsTxt = n => `${n} fill${n === 1 ? '' : 's'}`;
         const destList = rows => destTotals(rows).map(d => `${d.name}: ${fmt(d.liters)} L (${fillsTxt(d.fills)})`).join('\n') || '—';
 
-        // Finance-style ledger: one block per vehicle / gen set, its fills in date order, then its subtotal
+        // Vehicle report: one block per vehicle / gen set, one line per destination, then its total
+        const shortDay = d => rsDay(d).replace(/ \d{4}$/, '');
         function rptLedgerSection(R) {
             const L = h => ({ h, a: 'l' }), N = h => ({ h, a: 'r' });
-            const by = {};
-            R.rows.slice().reverse().forEach(r => (by[r.truckId] = by[r.truckId] || []).push(r));
+            const sum = list => list.reduce((t, r) => {
+                t.liters += r.quantity;
+                if (r.rate !== null) t.amount += r.amount; else t.unpriced++;
+                if (r.km) { t.km += r.km; t.used += r.usedL; }
+                if (r.pending) t.pending = true;
+                return t;
+            }, { liters: 0, amount: 0, km: 0, used: 0, unpriced: 0, pending: false });
+            const figures = t => [fmt(t.liters), rsAmt(t.amount), t.km ? fmt(t.km, 0) : (t.pending ? 'Pending' : '—'), t.used ? fmt(t.km / t.used, 2) : '—'];
+            const group = (list, key) => list.reduce((o, r) => ((o[r[key] || '—'] = o[r[key] || '—'] || []).push(r), o), {});
+            const by = group(R.rows.slice().reverse(), 'truckId');
             const rows = [];
-            let liters = 0, amount = 0, unpriced = 0;
             Object.keys(by).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).forEach(id => {
                 const list = by[id];
-                let l = 0, amt = 0, km = 0, used = 0;
                 rows.push({ cls: 'lg-head', span: true, c: [id + (list[0].category === 'Gen Set' ? ' (Gen set)' : '')] });
-                list.forEach(r => {
-                    const priced = r.rate !== null;
-                    l += r.quantity;
-                    if (r.km) { km += r.km; used += r.usedL; }
-                    if (priced) amt += r.amount; else unpriced++;
-                    rows.push({ c: [rsDay(r.date), (r.destination || '—') + (r.purpose === 'Servicing' ? ' (Servicing)' : ''), r.driver || '—', fmt(r.quantity),
-                        priced ? fmt(r.rate, 2) : '—', priced ? fmt(r.amount, 2) : '—', fmt(amt, 2), kmTxt(r), r.km ? fmt(r.km / r.usedL, 2) : '—'] });
-                });
-                destTotals(list).forEach((d, i) => rows.push({ cls: 'lg-dest', c: [i ? '' : 'By destination', d.name, fillsTxt(d.fills), fmt(d.liters), '', rsAmt(d.amount), '', '', ''] }));
-                rows.push({ cls: 'lg-sub', c: ['Subtotal', `${id}: ${list.length} fill${list.length === 1 ? '' : 's'}`, '', fmt(l), '', fmt(amt, 2), '', km ? fmt(km, 0) : '—', used ? fmt(km / used, 2) : '—'] });
-                liters += l; amount += amt;
+                Object.entries(group(list, 'destination')).map(([name, l]) => ({ name, l, t: sum(l) }))
+                    .sort((a, b) => b.t.liters - a.t.liters)
+                    .forEach(d => rows.push({ c: [d.name, d.l.length, [...new Set(d.l.map(r => shortDay(r.date)))].join(', '),
+                        [...new Set(d.l.map(r => r.driver).filter(Boolean))].join(', ') || '—', ...figures(d.t)] }));
+                rows.push({ cls: 'lg-sub', c: ['Total for ' + id, list.length, '', '', ...figures(sum(list))] });
             });
-            const n = Object.keys(by).length;
-            const totKm = R.rows.reduce((a, r) => a + (r.km || 0), 0), totUsed = R.rows.reduce((a, r) => a + (r.km ? r.usedL : 0), 0);
+            const all = sum(R.rows), n = Object.keys(by).length;
             return {
-                caption: 'Vehicle ledger',
-                cols: [L('Date'), L('Destination'), L('Driver / operator'), N('Liters'), N('Rate (GH₵/L)'), N('Amount (GH₵)'), N('Running total (GH₵)'), N('Distance driven (km)'), N('km / L')],
+                caption: 'Vehicle report by destination',
+                cols: [L('Destination'), N('Fills'), L('Dates'), L('Driver / operator'), N('Liters'), N('Amount (GH₵)'), N('Distance driven (km)'), N('km / L')],
                 rows,
-                foot: ['GRAND TOTAL', `${n} asset${n === 1 ? '' : 's'}, ${R.rows.length} fill${R.rows.length === 1 ? '' : 's'}`, '', fmt(liters), '', fmt(amount, 2), '', totKm ? fmt(totKm, 0) : '—', totUsed ? fmt(totKm / totUsed, 2) : '—'],
-                note: EFF_NOTE + (unpriced ? ` ${unpriced} fill(s) have no price recorded: their liters are counted but not their cost.` : '')
+                foot: [`GRAND TOTAL (${n} asset${n === 1 ? '' : 's'})`, R.rows.length, '', '', ...figures(all)],
+                note: EFF_NOTE + (all.unpriced ? ` ${all.unpriced} fill(s) have no price recorded: their liters are counted but not their cost.` : '')
+            };
+        }
+        function rptEntriesSection(R) {
+            const L = h => ({ h, a: 'l' }), N = h => ({ h, a: 'r' });
+            const t = rptIssueTotals(R);
+            return {
+                caption: 'All entries',
+                cols: [L('Date'), L('Asset'), L('Destination'), L('Driver / operator'), N('Liters'), N('Amount (GH₵)')],
+                rows: R.rows.slice().reverse().map(r => ({ c: [rsDay(r.date), r.truckId, r.destination || '—', r.driver || '—', fmt(r.quantity), r.rate !== null ? fmt(r.amount, 2) : '—'] })),
+                foot: ['TOTAL', '', '', '', fmt(t.totalL), rsAmt(t.totAmt)]
             };
         }
 
@@ -5807,7 +5816,7 @@
                     M.sections.push({ caption: 'Deliveries to review', cols: [L('Exception')], rows: dflags.map(f => ({ c: [f] })), empty: 'No delivery exceptions for the selected period.' });
                     M.noneIfAllEmpty = true;
                 }
-                if (rcEl('rptDestOn').checked && ['group', 'vehicle', 'driver', 'daily'].includes(type)) {
+                if (rcEl('rptDestOn').checked && ['group', 'vehicle', 'driver', 'daily'].includes(type) && !(type === 'vehicle' && rcEl('rptLedgerOn').checked)) {
                     const sec = M.sections[0];
                     sec.cols.push(L('Destinations'));
                     sec.rows.forEach(row => row.c.push(destList(R.rows.filter(r =>
@@ -5825,7 +5834,7 @@
                     rows: destTotals(R.rows).map(d => ({ c: [d.name, d.fills, fmt(d.liters), rsAmt(d.amount)] })),
                     foot: ['TOTAL', R.rows.length, fmt(X.totalL), rsAmt(X.totAmt)]
                 });
-                if (type === 'ledger') M.wide = true;
+                if (type === 'ledger') { M.wide = true; M.sections.push(rptEntriesSection(R)); }
                 if (type === 'ledger' || (T.kind === 'issue' && type !== 'statement' && rcEl('rptLedgerOn').checked)) M.sections.push(rptLedgerSection(R));
             } else if (T.kind === 'stock') {
                 const sumRcv = R.stock.reduce((a, s) => a + s.rcv, 0), sumIss = R.stock.reduce((a, s) => a + s.iss, 0);
